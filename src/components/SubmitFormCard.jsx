@@ -10,7 +10,11 @@ function Spinner() {
   )
 }
 
-export default function SubmitFormCard({ onOpenTokenHelp, onSemesterChange }) {
+export default function SubmitFormCard({
+  onOpenTokenHelp,
+  onSemesterChange,
+  onBackendActivityChange,
+}) {
   const {
     formData,
     updateField,
@@ -20,6 +24,7 @@ export default function SubmitFormCard({ onOpenTokenHelp, onSemesterChange }) {
     feedback,
     jobId,
     jobStatus,
+    hasActiveBackendTask,
     progressLabel,
   } = useSubmit()
 
@@ -68,6 +73,12 @@ export default function SubmitFormCard({ onOpenTokenHelp, onSemesterChange }) {
       simulationTimersRef.current = []
     }
   }, [])
+
+  useEffect(() => {
+    if (typeof onBackendActivityChange === 'function') {
+      onBackendActivityChange(hasActiveBackendTask)
+    }
+  }, [hasActiveBackendTask, onBackendActivityChange])
 
   const appendTerminalLine = (line) => {
     setTerminalLines((current) => [...current, line])

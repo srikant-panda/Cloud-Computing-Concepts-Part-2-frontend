@@ -10,6 +10,7 @@ function App() {
   const [isEligibilityVideoOpen, setEligibilityVideoOpen] = useState(true)
   const [isTokenVideoOpen, setTokenVideoOpen] = useState(false)
   const [selectedSemester, setSelectedSemester] = useState('')
+  const [isBackendTaskActive, setBackendTaskActive] = useState(false)
 
   useEffect(() => {
     const isMobile = window.matchMedia('(max-width: 768px)').matches
@@ -89,7 +90,10 @@ function App() {
         >
           {selectedSemester === 'SEM-3' || selectedSemester === 'SEM-4' ? (
             <div className="mx-auto mb-1 w-full max-w-[560px] flex justify-end">
-              <BackendHealthIndicator semester={selectedSemester} />
+              <BackendHealthIndicator
+                semester={selectedSemester}
+                pausePolling={isBackendTaskActive}
+              />
             </div>
           ) : null}
 
@@ -109,6 +113,7 @@ function App() {
               setSelectedSemester(semester)
               setTokenVideoOpen(true)
             }}
+            onBackendActivityChange={setBackendTaskActive}
           />
         </motion.div>
 

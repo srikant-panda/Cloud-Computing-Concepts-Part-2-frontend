@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
 import { checkBackendHealth } from '../api/client'
 
-const POLL_INTERVAL_MS = 3000
+const POLL_INTERVAL_MS = 15000
 
-export default function BackendHealthIndicator({ semester }) {
+export default function BackendHealthIndicator({ semester, pausePolling = false }) {
   const [status, setStatus] = useState('checking')
   const isValidSemester = semester === 'SEM-3' || semester === 'SEM-4'
 
   useEffect(() => {
     if (!isValidSemester) {
       setStatus('checking')
+      return undefined
+    }
+
+    if (pausePolling) {
       return undefined
     }
 
@@ -36,10 +40,17 @@ export default function BackendHealthIndicator({ semester }) {
       isMounted = false
       window.clearInterval(intervalId)
     }
-  }, [semester, isValidSemester])
+  }, [semester, isValidSemester, pausePolling])
 
   const indicator = useMemo(() => {
     const suffix = isValidSemester ? ` (${semester})` : ''
+
+    if (pausePolling && isValidSemester) {
+      return {
+        dotClass: 'bg-cyan-300 animate-pulse',
+        label: `Backend task in progress${suffix}`,
+      }
+    }
 
     if (status === 'up') {
       return {
@@ -59,7 +70,7 @@ export default function BackendHealthIndicator({ semester }) {
       dotClass: 'bg-amber-300 animate-pulse',
       label: `Checking backend${suffix}...`,
     }
-  }, [status, semester, isValidSemester])
+  }, [status, semester, isValidSemester, pausePolling])
 
   return (
     <div className="rounded-full border border-white/20 bg-black/35 px-3 py-1.5 text-xs font-semibold tracking-wide text-slate-100 backdrop-blur-sm">

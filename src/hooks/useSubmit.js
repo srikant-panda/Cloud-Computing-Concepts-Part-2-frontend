@@ -371,6 +371,9 @@ export default function useSubmit() {
     }
   }
 
+  const hasActiveBackendTask =
+    isLoading || (Boolean(jobId) && !['done', 'failed', 'killed'].includes(jobStatus))
+
   return {
     formData,
     updateField,
@@ -380,6 +383,7 @@ export default function useSubmit() {
     feedback,
     jobId,
     jobStatus,
+    hasActiveBackendTask,
     progressLabel: statusLabels[jobStatus] || 'Processing...',
   }
 }
