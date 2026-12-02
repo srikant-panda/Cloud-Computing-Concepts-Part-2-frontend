@@ -1,8 +1,10 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { useEffect, useRef, useState } from 'react'
+import usePayment from '../hooks/usePayment'
 import useSubmit from '../hooks/useSubmit'
 import FeedbackAlert from './FeedbackAlert'
 import GlassCard from './GlassCard'
+import PaymentPanel from './PaymentPanel'
 
 function Spinner() {
   return (
@@ -26,7 +28,16 @@ export default function SubmitFormCard({
     jobStatus,
     hasActiveBackendTask,
     progressLabel,
+    needsPayment,
+    refreshPaymentStatus,
   } = useSubmit()
+
+  const payment = usePayment({
+    onPaid: () => {
+      void refreshPaymentStatus(formData.email.trim(), formData.semester)
+    },
+  })
+  const isPaymentBusy = ['creating', 'awaiting', 'confirming', 'polling'].includes(payment.phase)
 
   const openTokenHelp = () => {
     if (!formData.semester) {
@@ -47,6 +58,8 @@ export default function SubmitFormCard({
   const prevIsLoadingRef = useRef(false)
   const lastLoggedStatusRef = useRef(null)
   const simulationTimersRef = useRef([])
+  // True only after the backend accepted the submission (job_id returned).
+  const jobAcceptedRef = useRef(false)
 
   useEffect(() => {
     const onPointerDown = (event) => {
@@ -88,6 +101,7 @@ export default function SubmitFormCard({
     if (isLoading && !prevIsLoadingRef.current) {
       simulationTimersRef.current.forEach((timerId) => window.clearTimeout(timerId))
       simulationTimersRef.current = []
+      jobAcceptedRef.current = false
 
       setTerminalVisible(true)
       setTerminalLines([])
@@ -96,17 +110,6 @@ export default function SubmitFormCard({
       appendTerminalLine('> Initializing submission...')
       appendTerminalLine('> Creating job...')
       appendTerminalLine('> Initializing...')
-
-      simulationTimersRef.current.push(
-        window.setTimeout(() => {
-          appendTerminalLine('> Preparing environment...')
-        }, 500),
-      )
-      simulationTimersRef.current.push(
-        window.setTimeout(() => {
-          appendTerminalLine('> Starting grader...')
-        }, 1000),
-      )
     }
 
     prevIsLoadingRef.current = isLoading
@@ -117,21 +120,56 @@ export default function SubmitFormCard({
       return
     }
 
+    const clearSimulationTimers = () => {
+      simulationTimersRef.current.forEach((timerId) => window.clearTimeout(timerId))
+      simulationTimersRef.current = []
+    }
+
+    // 'running' only logs once the backend accepted the submission (a job_id
+    // exists). Gate rejections (401/402/403/429) never reach this branch, so
+    // no grader lines play for them.
+    if (jobStatus === 'running') {
+      if (!jobId) {
+        return
+      }
+      appendTerminalLine('> Job started...')
+      lastLoggedStatusRef.current = jobStatus
+      jobAcceptedRef.current = true
+      simulationTimersRef.current.push(
+        window.setTimeout(() => {
+          if (jobAcceptedRef.current) {
+            appendTerminalLine('> Preparing environment...')
+          }
+        }, 400),
+      )
+      simulationTimersRef.current.push(
+        window.setTimeout(() => {
+          if (jobAcceptedRef.current) {
+            appendTerminalLine('> Starting grader...')
+          }
+        }, 800),
+      )
+      return
+    }
+
     const statusLogMap = {
-      running: '> Job started...',
       grading: '> Running tests...',
       submitting: '> Submitting to Coursera...',
       done: '> ✅ Submission successful',
-      failed: '> ❌ Submission failed',
+      // A job that was accepted and then failed vs. a request the server
+      // refused before any job existed (quota/gap/payment/blocked/password).
+      failed: jobAcceptedRef.current ? '> ❌ Submission failed' : '> ⛔ Submission rejected',
       killed: '> ⚠️ Job cancelled',
     }
 
     const message = statusLogMap[jobStatus]
     if (message) {
+      jobAcceptedRef.current = false
+      clearSimulationTimers()
       appendTerminalLine(message)
       lastLoggedStatusRef.current = jobStatus
     }
-  }, [jobStatus, terminalVisible])
+  }, [jobStatus, terminalVisible, jobId])
 
   useEffect(() => {
     if (!terminalVisible || !feedback) {
@@ -162,7 +200,7 @@ export default function SubmitFormCard({
     setSemesterMenuOpen(false)
   }
 
-  const disableInputs = isLoading
+  const disableInputs = isLoading || isPaymentBusy
   const tokenHelpLabel =
     formData.semester === 'SEM-3'
       ? 'How to get SEM-3 token?'
@@ -197,6 +235,25 @@ export default function SubmitFormCard({
                 placeholder="you@example.com"
                 className="w-full rounded-xl border border-teal-100/20 bg-black/20 px-4 py-3 text-white placeholder:text-slate-300/70 outline-none transition duration-300 focus:border-cyan-300 focus:ring-4 focus:ring-cyan-400/25"
               />
+            </label>
+
+            <label className="block text-left">
+              <span className="mb-1.5 block text-xs font-semibold uppercase tracking-[0.16em] text-slate-300/75">
+                Password <span className="text-rose-300">*</span>
+              </span>
+              <input
+                type="password"
+                required
+                disabled={disableInputs}
+                value={formData.password}
+                onChange={updateField('password')}
+                placeholder="Your account password"
+                autoComplete="off"
+                className="w-full rounded-xl border border-teal-100/20 bg-black/20 px-4 py-3 text-white placeholder:text-slate-300/70 outline-none transition duration-300 focus:border-cyan-300 focus:ring-4 focus:ring-cyan-400/25"
+              />
+              <span className="mt-1.5 block text-[11px] text-slate-400">
+                Used for payment and submission on payment-enabled backends.
+              </span>
             </label>
 
             <label className="block text-left">
@@ -315,6 +372,40 @@ export default function SubmitFormCard({
                       {tokenHelpLabel}
                     </button>
                   </label>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+
+            <AnimatePresence initial={false}>
+              {needsPayment ? (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={{ duration: 0.24, ease: 'easeOut' }}
+                  className="overflow-hidden"
+                >
+                  <PaymentPanel
+                    phase={payment.phase}
+                    error={payment.error}
+                    // Only a running submission locks the payment buttons —
+                    // the panel's own phases (awaiting/confirming/polling)
+                    // must keep them clickable.
+                    isDisabled={isLoading}
+                    onStart={() =>
+                      payment.start({
+                        email: formData.email.trim(),
+                        password: formData.password,
+                        semester: formData.semester,
+                      })
+                    }
+                    onConfirm={() =>
+                      payment.confirm({
+                        email: formData.email.trim(),
+                        semester: formData.semester,
+                      })
+                    }
+                  />
                 </motion.div>
               ) : null}
             </AnimatePresence>

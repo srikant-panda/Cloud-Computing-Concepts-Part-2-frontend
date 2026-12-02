@@ -103,8 +103,11 @@ function normalizeError(error) {
   }
 
   const validationMessage = formatFastApiValidationErrors(data?.detail)
+  // Gate errors (401/402/403/429) arrive as detail objects: {message, ...}
+  const detailIsObject = detail && typeof detail === 'object' && !Array.isArray(detail)
   const message =
-    (typeof data?.detail === 'string' && data.detail) ||
+    (typeof detail === 'string' && detail) ||
+    (detailIsObject && detail.message) ||
     validationMessage ||
     data?.message ||
     error.message ||
@@ -162,10 +165,104 @@ export function getSubmissionStatus(jobId, semester) {
     .then((response) => response.data)
 }
 
-export function cancelSubmission(jobId, semester) {
+export function cancelSubmission(jobId, email, semester) {
   return getClient(semester)
-    .post(`/cancel/${jobId}`)
+    .post(`/cancel/${jobId}`, { email })
     .then((response) => response.data)
+}
+
+// ================= PAYMENTS =================
+
+// Capability probe: returns { paid, ... } on the new backend, or
+// { supported: false } when the backend has no payment system (legacy).
+export function getPaymentStatus(email, semester) {
+  return getClient(semester)
+    .get(`/payments/status/${encodeURIComponent(email)}`, { validateStatus: () => true })
+    .then((response) => {
+      if (response.status === 200 && typeof response.data?.paid === 'boolean') {
+        return { supported: true, ...response.data }
+      }
+      return { supported: false }
+    })
+    .catch(() => ({ supported: false }))
+}
+
+export function createPayment(payload, semester) {
+  return getClient(semester)
+    .post('/payments/create', payload)
+    .then((response) => response.data)
+}
+
+// confirmPath comes from checkout.confirm_url of the provider (mock for now).
+export function confirmPayment(confirmPath, providerRef, semester) {
+  return getClient(semester)
+    .post(confirmPath, { provider_ref: providerRef })
+    .then((response) => response.data)
+}
+
+// ================= COMPLAINTS =================
+
+export const COMPLAINT_TYPES = [
+  { value: 'submit_issue', label: 'Submit issue' },
+  { value: 'payment_issue', label: 'Payment issue' },
+  { value: 'payment_success_submit_failed', label: 'Payment done, but submit not successful' },
+]
+
+export function submitComplaint(payload, semester) {
+  return getClient(semester)
+    .post('/complaints', payload)
+    .then((response) => response.data)
+}
+
+// ================= ADMIN =================
+
+const ADMIN_TOKEN_KEY = 'admin_token'
+
+export function storeAdminToken(token) {
+  if (token) {
+    sessionStorage.setItem(ADMIN_TOKEN_KEY, token)
+  } else {
+    sessionStorage.removeItem(ADMIN_TOKEN_KEY)
+  }
+}
+
+export function getStoredAdminToken() {
+  return sessionStorage.getItem(ADMIN_TOKEN_KEY)
+}
+
+export function adminLogin(payload, semester) {
+  return getClient(semester)
+    .post('/admin/login', payload)
+    .then((response) => response.data)
+}
+
+export function adminRequest(method, path, { params, data } = {}, semester = 'SEM-3') {
+  const token = getStoredAdminToken()
+  return getClient(semester)
+    .request({ method, url: path, params, data, headers: { Authorization: `Bearer ${token}` } })
+    .then((response) => response.data)
+}
+
+export function downloadAdminExport(dataset, ext, semester = 'SEM-3') {
+  const token = getStoredAdminToken()
+  return getClient(semester)
+    .get(`/admin/export/${dataset}.${ext}`, {
+      responseType: 'blob',
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    .then((response) => {
+      const blob = new Blob([response.data], { type: response.headers['content-type'] })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      const disposition = response.headers['content-disposition'] || ''
+      const match = disposition.match(/filename="?([^";]+)"?/i)
+      link.href = url
+      link.download = match?.[1] || `${dataset}_${Date.now()}.${ext}`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    })
 }
 
 export function getCancelUrl(jobId, semester) {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   cancelSubmission,
   getCancelUrl,
+  getPaymentStatus,
   getSubmissionStatus,
   submitDetails,
 } from '../api/client'
@@ -34,25 +35,27 @@ function clearStoredSession() {
 }
 
 function readStoredForm() {
+  const empty = { email: '', password: '', token: '', semester: '' }
   try {
     if (isReloadNavigation()) {
       clearStoredSession()
-      return { email: '', token: '', semester: '' }
+      return empty
     }
 
     const raw = sessionStorage.getItem(STORAGE_FORM_KEY)
     if (!raw) {
-      return { email: '', token: '', semester: '' }
+      return empty
     }
 
     const parsed = JSON.parse(raw)
     return {
       email: parsed?.email || '',
+      password: parsed?.password || '',
       token: parsed?.token || '',
       semester: '',
     }
   } catch {
-    return { email: '', token: '', semester: '' }
+    return empty
   }
 }
 
@@ -65,6 +68,16 @@ function storeForm(formData) {
   sessionStorage.setItem(STORAGE_FORM_KEY, JSON.stringify(formData))
 }
 
+function formatRetryAfter(seconds) {
+  const total = Number(seconds)
+  if (!Number.isFinite(total) || total <= 0) {
+    return ''
+  }
+  const mins = Math.floor(total / 60)
+  const secs = Math.round(total % 60)
+  return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`
+}
+
 export default function useSubmit() {
   const [formData, setFormData] = useState(readStoredForm)
   const [isLoading, setIsLoading] = useState(false)
@@ -72,12 +85,47 @@ export default function useSubmit() {
   const [jobId, setJobId] = useState(() => sessionStorage.getItem(STORAGE_JOB_ID_KEY))
   const [jobSemester, setJobSemester] = useState(() => sessionStorage.getItem(STORAGE_JOB_SEMESTER_KEY))
   const [jobStatus, setJobStatus] = useState('idle')
+
+  // Payment state for payment-capable backends (the upgraded one).
+  const [paymentSupported, setPaymentSupported] = useState(null) // null = unknown
+  const [paymentPaid, setPaymentPaid] = useState(null)
+  const [needsPayment, setNeedsPayment] = useState(false)
+  const [isPaymentChecking, setIsPaymentChecking] = useState(false)
+
   const pollTimerRef = useRef(null)
   const pollRetryCountRef = useRef(0)
 
   const isTransientRequestError = (error) => !error?.status || error?.code === 'ECONNABORTED'
 
   const buildSubmitErrorFeedback = (error) => {
+    if (error?.status === 401) {
+      return { type: 'error', message: 'Invalid email or password.' }
+    }
+
+    if (error?.status === 402) {
+      return { type: 'error', message: 'Payment required before submitting.' }
+    }
+
+    if (error?.status === 403) {
+      return {
+        type: 'error',
+        message: error?.message || 'Your account is blocked. Contact support.',
+      }
+    }
+
+    if (error?.status === 429) {
+      const detail = error?.detail
+      const retryText =
+        detail && typeof detail === 'object'
+          ? ` Try again in ${formatRetryAfter(detail.retry_after_seconds)}.`
+          : ''
+      const message =
+        (detail && typeof detail === 'object' && detail.message) ||
+        error?.message ||
+        'Too many requests. Please wait before retrying.'
+      return { type: 'error', message: `${message}${retryText}` }
+    }
+
     if (error?.status === 422) {
       return {
         type: 'error',
@@ -172,6 +220,7 @@ export default function useSubmit() {
         setFeedback({
           type: 'success',
           message:
+            result?.data?.note ||
             result?.data?.message ||
             result?.message ||
             'Application submitted successfully. Check your progress on Coursera.',
@@ -278,7 +327,14 @@ export default function useSubmit() {
       if (!jobId) {
         return
       }
-      navigator.sendBeacon(getCancelUrl(jobId, jobSemester || formData.semester))
+      const email = formData.email?.trim()
+      const payload = email ? JSON.stringify({ email }) : ''
+      navigator.sendBeacon(
+        getCancelUrl(jobId, jobSemester || formData.semester),
+        payload
+          ? new Blob([payload], { type: 'application/json' })
+          : undefined,
+      )
     }
 
     window.addEventListener('pagehide', cancelOnExit)
@@ -287,7 +343,7 @@ export default function useSubmit() {
       window.onbeforeunload = null
       window.removeEventListener('pagehide', cancelOnExit)
     }
-  }, [jobId, jobStatus, jobSemester, formData.semester])
+  }, [jobId, jobStatus, jobSemester, formData.semester, formData.email])
 
   useEffect(() => {
     return () => {
@@ -299,27 +355,36 @@ export default function useSubmit() {
     setFormData((current) => ({ ...current, [field]: event.target.value }))
   }
 
-  const handleSubmit = async (event) => {
-    event.preventDefault()
-
-    const email = formData.email.trim()
-    const token = formData.token.trim()
-    const semester = formData.semester
-
-    if (!email || !token || !semester) {
-      setFeedback({
-        type: 'error',
-        message: 'Email, semester and token are required.',
-      })
-      return
+  // Probes the selected backend for a payment system and the email's paid
+  // state. Backends without payments report { supported: false } → legacy flow.
+  const refreshPaymentStatus = async (email, semester) => {
+    setIsPaymentChecking(true)
+    try {
+      const result = await getPaymentStatus(email, semester)
+      setPaymentSupported(result.supported)
+      setPaymentPaid(result.supported ? result.paid : null)
+      if (!result.supported || result.paid) {
+        setNeedsPayment(false)
+      }
+      if (result.supported && result.paid) {
+        // payment just went through — drop the stale "payment required" note
+        setFeedback((current) =>
+          current?.type === 'error' && /payment/i.test(current.message || '') ? null : current,
+        )
+      }
+      return result
+    } finally {
+      setIsPaymentChecking(false)
     }
+  }
 
+  const performSubmit = async ({ email, password, token, semester }) => {
     setFeedback(null)
     setIsLoading(true)
     setJobStatus('running')
 
     try {
-      const data = await submitDetails({ email, token }, semester)
+      const data = await submitDetails({ email, password, token }, semester)
       const newJobId = data?.job_id
 
       if (!newJobId) {
@@ -331,17 +396,70 @@ export default function useSubmit() {
       setJobId(newJobId)
       setJobSemester(semester)
       setFeedback(null)
+      setNeedsPayment(false)
       pollRetryCountRef.current = 0
       schedulePoll(newJobId, true)
-
     } catch (error) {
       clearStoredJob()
       setJobId(null)
       setJobSemester(null)
       setJobStatus('failed')
-      setFeedback(buildSubmitErrorFeedback(error))
       setIsLoading(false)
+
+      if (error?.status === 402) {
+        setNeedsPayment(true)
+        setPaymentPaid(false)
+      }
+
+      setFeedback(buildSubmitErrorFeedback(error))
     }
+  }
+
+  const handleSubmit = async (event) => {
+    event.preventDefault()
+
+    const email = formData.email.trim()
+    const password = formData.password
+    const token = formData.token.trim()
+    const semester = formData.semester
+
+    if (!email || !token || !semester) {
+      setFeedback({
+        type: 'error',
+        message: 'Email, semester and token are required.',
+      })
+      return
+    }
+
+    // Ask the backend whether this semester has the payment gate and whether
+    // this email already paid. Legacy backends skip straight to submission.
+    let payment
+    try {
+      payment = await refreshPaymentStatus(email, semester)
+    } catch {
+      payment = { supported: false }
+    }
+
+    if (payment.supported) {
+      if (!password) {
+        setFeedback({
+          type: 'error',
+          message: 'Password is required for payment and submission.',
+        })
+        return
+      }
+
+      if (!payment.paid) {
+        setNeedsPayment(true)
+        setFeedback({
+          type: 'error',
+          message: 'Payment required before submitting. Complete the payment below.',
+        })
+        return
+      }
+    }
+
+    await performSubmit({ email, password, token, semester })
   }
 
   const cancelActiveJob = async () => {
@@ -354,7 +472,7 @@ export default function useSubmit() {
     }
 
     try {
-      await cancelSubmission(jobId, jobSemester || formData.semester)
+      await cancelSubmission(jobId, formData.email.trim(), jobSemester || formData.semester)
       pollRetryCountRef.current = 0
       stopPolling()
       clearStoredJob()
@@ -385,5 +503,12 @@ export default function useSubmit() {
     jobStatus,
     hasActiveBackendTask,
     progressLabel: statusLabels[jobStatus] || 'Processing...',
+    // payment additions
+    paymentSupported,
+    paymentPaid,
+    needsPayment,
+    isPaymentChecking,
+    refreshPaymentStatus,
+    performSubmit,
   }
 }
